@@ -75,8 +75,12 @@ class MainActivity : Activity() {
         layout.addView(actionButton("Borrar averías", 0xFF9B4A37.toInt()) {
             runCommand("04") { "Orden de borrado enviada. Comprueba de nuevo los códigos y confirma que la causa esté reparada." }
         })
-        layout.addView(actionButton("Datos del vehículo", blue) {
-            runCommand("0100") { "Respuesta OBD: $it" }
+        layout.addView(actionButton("Datos en directo", blue) { readLiveData() })
+        layout.addView(actionButton("Identificación del vehículo (VIN)", blue) {
+            runCommand("0902") { raw -> "Respuesta de identificación VIN (si la ECU la admite):\\n$raw\\n\\nSi no aparece el VIN, puede que el vehículo o el adaptador no admitan esta consulta." }
+        })
+        layout.addView(actionButton("Funciones avanzadas y servicios", 0xFF31566F.toInt()) {
+            show("JABADIAG ADVANCED — EN DESARROLLO\\n\\nDiagnosis de ABS, airbag, caja de cambios y confort.\\nServicios EPB/frenos, purgado ABS, aceite, batería, DPF y ángulo de dirección.\\nPruebas de actuadores, adaptaciones y codificación.\\n\\nEstas funciones requieren protocolos y hardware compatibles. El ELM327 genérico no puede ejecutarlas de forma universal. Se habilitarán por marca, modelo e interfaz después de validarlas.")
         })
         results = TextView(this).apply {
             text = "Conecta un adaptador ELM327 Bluetooth clásico previamente vinculado desde los ajustes del teléfono.\n\nLa lectura depende del protocolo y de las funciones que admita el vehículo."
@@ -172,6 +176,66 @@ class MainActivity : Activity() {
                     results.text = "No se pudo conectar: ${e.message}\n\nComprueba que sea Bluetooth clásico SPP, que esté vinculado y que ningún otro programa lo esté usando."
                 }
             }
+        }
+    }
+
+
+    private fun readLiveData() {
+        if (socket?.isConnected != true) { show("Primero conecta el adaptador ELM327."); return }
+        status.text = "Estado: leyendo datos en directo…"
+        thread {
+            try {
+                val queries = listOf(
+                    "RPM" to "010C",
+                    "Velocidad" to "010D",
+                    "Temperatura refrigerante" to "0105",
+                    "Temperatura admisión" to "010F",
+                    "Presión colector (MAP)" to "010B",
+                    "Posición acelerador" to "0111",
+                    "Caudal aire (MAF)" to "0110"
+                )
+                val lines = mutableListOf<String>()
+                for ((name, pid) in queries) {
+                    val raw = command(pid)
+                    val value = decodeLivePid(pid, raw)
+                    lines.add("$name: " + (value ?: "No disponible"))
+                }
+                runOnUiThread {
+                    status.text = "Estado: conectado"
+                    results.text = "DATOS EN DIRECTO\n\n" + lines.joinToString("\n") +
+                        "\n\nLos parámetros disponibles dependen del vehículo y de la ECU. Son datos OBD2 genéricos, no una lectura de todos los módulos."
+                }
+            } catch (e: Exception) {
+                runOnUiThread { status.text = "Estado: error de lectura"; results.text = "No se pudieron leer los datos: " + e.message }
+            }
+        }
+    }
+
+    private fun decodeLivePid(pid: String, raw: String): String? {
+        val clean = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
+        val marker = "41" + pid.substring(2)
+        val start = clean.indexOf(marker)
+        if (start < 0) return null
+        val data = clean.substring(start + marker.length)
+        fun byteAt(index: Int): Int? =
+            if (data.length >= index + 2) data.substring(index, index + 2).toIntOrNull(16) else null
+        return when (pid) {
+            "010C" -> {
+                val a = byteAt(0) ?: return null
+                val b = byteAt(2) ?: return null
+                ((a * 256 + b) / 4).toString() + " rpm"
+            }
+            "010D" -> (byteAt(0) ?: return null).toString() + " km/h"
+            "0105" -> ((byteAt(0) ?: return null) - 40).toString() + " °C"
+            "010F" -> ((byteAt(0) ?: return null) - 40).toString() + " °C"
+            "010B" -> (byteAt(0) ?: return null).toString() + " kPa"
+            "0111" -> "%.1f".format((byteAt(0) ?: return null) * 100.0 / 255.0) + " %"
+            "0110" -> {
+                val a = byteAt(0) ?: return null
+                val b = byteAt(2) ?: return null
+                "%.2f".format((a * 256 + b) / 100.0) + " g/s"
+            }
+            else -> null
         }
     }
 
