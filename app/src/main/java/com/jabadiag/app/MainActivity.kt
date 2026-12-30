@@ -1,0 +1,237 @@
+package com.jabadiag.app
+
+import android.Manifest
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothSocket
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.widget.*
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+import kotlin.concurrent.thread
+
+class MainActivity : Activity() {
+    private val spp = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    private var socket: BluetoothSocket? = null
+    private var input: InputStream? = null
+    private var output: OutputStream? = null
+    private lateinit var status: TextView
+    private lateinit var results: TextView
+    private lateinit var devices: Spinner
+    private lateinit var adapter: ArrayAdapter<String>
+    private val paired = mutableListOf<BluetoothDevice>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        buildScreen()
+        requestBtPermission()
+    }
+
+    private fun buildScreen() {
+        val navy = 0xFF071A2B.toInt()
+        val blue = 0xFF087EBD.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 28, 24, 20)
+            setBackgroundColor(navy)
+        }
+        val title = TextView(this).apply {
+            text = "JabaDiag"
+            textSize = 30f
+            setTextColor(white)
+            gravity = Gravity.CENTER
+        }
+        val subtitle = TextView(this).apply {
+            text = "DIAGNOSIS OBD2 · BETA 0.1"
+            textSize = 12f
+            setTextColor(0xFF8CCBEA.toInt())
+            gravity = Gravity.CENTER
+        }
+        status = TextView(this).apply {
+            text = "Estado: sin conectar"
+            textSize = 16f
+            setTextColor(white)
+            setPadding(0, 24, 0, 12)
+        }
+        devices = Spinner(this)
+        adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, mutableListOf("Busca dispositivos vinculados"))
+        devices.adapter = adapter
+        layout.addView(title)
+        layout.addView(subtitle)
+        layout.addView(status)
+        layout.addView(devices)
+        layout.addView(actionButton("Buscar ELM327 vinculado", blue) { loadPaired() })
+        layout.addView(actionButton("Conectar", blue) { connectSelected() })
+        layout.addView(actionButton("Leer averías (DTC)", blue) { readCodes() })
+        layout.addView(actionButton("Borrar averías", 0xFF9B4A37.toInt()) {
+            runCommand("04") { "Orden de borrado enviada. Comprueba de nuevo los códigos y confirma que la causa esté reparada." }
+        })
+        layout.addView(actionButton("Datos del vehículo", blue) {
+            runCommand("0100") { "Respuesta OBD: $it" }
+        })
+        results = TextView(this).apply {
+            text = "Conecta un adaptador ELM327 Bluetooth clásico previamente vinculado desde los ajustes del teléfono.\n\nLa lectura depende del protocolo y de las funciones que admita el vehículo."
+            textSize = 14f
+            setTextColor(white)
+            setPadding(0, 20, 0, 0)
+        }
+        val scroll = ScrollView(this).apply { addView(results) }
+        layout.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(layout)
+    }
+
+    private fun actionButton(label: String, color: Int, action: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            setTextColor(-1)
+            setBackgroundColor(color)
+            isAllCaps = false
+            setOnClickListener { action() }
+        }
+
+    private fun requestBtPermission() {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN), 41)
+        }
+    }
+
+    private fun loadPaired() {
+        try {
+            val bt = BluetoothAdapter.getDefaultAdapter()
+            if (bt == null) { show("Este teléfono no dispone de Bluetooth."); return }
+            paired.clear()
+            paired.addAll(bt.bondedDevices ?: emptySet())
+            val names = paired.map { "${it.name ?: "Dispositivo"}  ·  ${it.address}" }
+            adapter.clear()
+            adapter.addAll(if (names.isEmpty()) listOf("No hay dispositivos vinculados") else names)
+            adapter.notifyDataSetChanged()
+            show("Dispositivos vinculados encontrados: ${paired.size}. Si no aparece el ELM327, vincúlalo primero en Ajustes > Bluetooth.")
+        } catch (e: SecurityException) { show("Permiso Bluetooth pendiente. Concede el permiso y vuelve a intentarlo.") }
+    }
+
+    private fun connectSelected() {
+        if (paired.isEmpty()) { loadPaired(); return }
+        val index = devices.selectedItemPosition
+        if (index !in paired.indices) { show("Selecciona un adaptador Bluetooth vinculado."); return }
+        val device = paired[index]
+        status.text = "Estado: conectando…"
+        thread {
+            try {
+                val s = device.createRfcommSocketToServiceRecord(spp)
+                s.connect()
+                socket = s
+                input = s.inputStream
+                output = s.outputStream
+                val init = command("ATZ")
+                command("ATE0")
+                command("ATL0")
+                command("ATS0")
+                command("ATH0")
+                runOnUiThread {
+                    status.text = "Estado: conectado a ${device.name ?: "ELM327"}"
+                    results.text = "Adaptador conectado.\nInicialización: ${init.trim()}\n\nPulsa «Leer averías (DTC)»."
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    status.text = "Estado: error de conexión"
+                    results.text = "No se pudo conectar: ${e.message}\n\nComprueba que sea Bluetooth clásico SPP, que esté vinculado y que ningún otro programa lo esté usando."
+                }
+            }
+        }
+    }
+
+    private fun readCodes() {
+        runCommand("03") { raw ->
+            val codes = decodeDtc(raw)
+            if (codes.isEmpty()) "Respuesta: $raw\n\nNo se han detectado códigos de avería genéricos confirmados en esta respuesta. Esto NO significa que todos los módulos estén libres de fallos."
+            else "Códigos detectados:\n\n" + codes.joinToString("\n") { "$it — ${description(it)}" } +
+                "\n\nLectura OBD2 genérica de la ECU que responde; no es un escaneo completo de módulos VAG."
+        }
+    }
+
+    private fun runCommand(cmd: String, format: (String) -> String) {
+        if (socket?.isConnected != true) { show("Primero conecta el adaptador ELM327."); return }
+        status.text = "Estado: leyendo…"
+        thread {
+            try {
+                val response = command(cmd)
+                val message = format(response)
+                runOnUiThread { status.text = "Estado: conectado"; results.text = message }
+            } catch (e: Exception) {
+                runOnUiThread { status.text = "Estado: error de lectura"; results.text = "Error: ${e.message}" }
+            }
+        }
+    }
+
+    @Synchronized private fun command(cmd: String): String {
+        val out = output ?: throw IllegalStateException("Sin conexión")
+        val inp = input ?: throw IllegalStateException("Sin conexión")
+        out.write((cmd + "\r").toByteArray())
+        out.flush()
+        val buffer = StringBuilder()
+        val deadline = System.currentTimeMillis() + 4500
+        while (System.currentTimeMillis() < deadline) {
+            while (inp.available() > 0) {
+                val c = inp.read().toChar()
+                if (c == '>') return buffer.toString().replace("\r", " ").replace("\n", " ").trim()
+                buffer.append(c)
+            }
+            Thread.sleep(25)
+        }
+        return buffer.toString().replace("\r", " ").replace("\n", " ").trim()
+    }
+
+    private fun decodeDtc(raw: String): List<String> {
+        val clean = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
+        val marker = clean.indexOf("43")
+        if (marker < 0 || marker + 2 >= clean.length) return emptyList()
+        val payload = clean.substring(marker + 2)
+        val out = mutableListOf<String>()
+        var i = 0
+        while (i + 4 <= payload.length) {
+            val a = payload.substring(i, i + 2).toIntOrNull(16) ?: break
+            val b = payload.substring(i + 2, i + 4).toIntOrNull(16) ?: break
+            i += 4
+            if (a == 0 && b == 0) continue
+            val prefix = when ((a shr 6) and 3) { 0 -> "P"; 1 -> "C"; 2 -> "B"; else -> "U" }
+            val digit = ((a shr 4) and 3).toString()
+            val hex = "%02X%02X".format(a and 15, b)
+            out.add(prefix + digit + hex)
+        }
+        return out.distinct()
+    }
+
+    private fun description(code: String): String = when (code) {
+        "P0100" -> "Circuito del caudalímetro: revisar sensor, cableado y admisión."
+        "P0101" -> "Rendimiento/rango del caudalímetro: comprobar fugas y lectura MAF."
+        "P0115" -> "Circuito de temperatura de refrigerante."
+        "P0120" -> "Circuito del sensor de posición de mariposa/pedal."
+        "P0171" -> "Mezcla demasiado pobre (banco 1)."
+        "P0172" -> "Mezcla demasiado rica (banco 1)."
+        "P0201" -> "Circuito del inyector 1."
+        "P0300" -> "Fallos de combustión aleatorios o múltiples."
+        "P0301" -> "Fallos de combustión en cilindro 1."
+        "P0302" -> "Fallos de combustión en cilindro 2."
+        "P0303" -> "Fallos de combustión en cilindro 3."
+        "P0304" -> "Fallos de combustión en cilindro 4."
+        "P0401" -> "Caudal insuficiente del sistema EGR."
+        "P0402" -> "Caudal excesivo del sistema EGR."
+        "P0420" -> "Eficiencia del catalizador por debajo del umbral."
+        "P0500" -> "Señal del sensor de velocidad del vehículo."
+        "P2002" -> "Eficiencia del filtro de partículas por debajo del umbral."
+        else -> "Código OBD2. Se necesita consultar la definición específica del fabricante y comprobar datos en vivo."
+    }
+
+    private fun show(message: String) { results.text = message }
+    override fun onDestroy() {
+        try { socket?.close() } catch (_: Exception) {}
+        super.onDestroy()
+    }
+}
