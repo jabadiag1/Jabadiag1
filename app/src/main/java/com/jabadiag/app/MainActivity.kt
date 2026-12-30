@@ -6,6 +6,8 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -66,6 +68,7 @@ class MainActivity : Activity() {
         layout.addView(subtitle)
         layout.addView(status)
         layout.addView(devices)
+        layout.addView(actionButton("Abrir ajustes Bluetooth y vincular", blue) { openBluetoothSettings() })
         layout.addView(actionButton("Buscar ELM327 vinculado", blue) { loadPaired() })
         layout.addView(actionButton("Conectar", blue) { connectSelected() })
         layout.addView(actionButton("Leer averías (DTC)", blue) { readCodes() })
@@ -99,6 +102,31 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 31 &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN), 41)
+        }
+    }
+
+    private fun openBluetoothSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+            show("En Ajustes Bluetooth, vincula el ELM327. Después vuelve a JabaDiag; actualizaremos la lista.")
+        } catch (e: Exception) {
+            show("No se pudieron abrir los ajustes Bluetooth: ${e.message}")
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED) {
+            loadPaired()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 41 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            loadPaired()
+        } else if (requestCode == 41) {
+            show("Hace falta permitir Dispositivos cercanos para detectar el ELM327.")
         }
     }
 
