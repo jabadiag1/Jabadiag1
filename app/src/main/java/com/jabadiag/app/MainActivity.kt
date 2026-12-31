@@ -233,12 +233,18 @@ class MainActivity : Activity() {
         private var hasSpeed = false
         private var hasCoolant = false
         private val history = ArrayDeque<Float>()
+        private val grid = 0xFF24445B.toInt()
+        private val muted = 0xFF91AEC1.toInt()
+        private val cyan = 0xFF36C5F0.toInt()
+        private val green = 0xFF35D49A.toInt()
+        private val amber = 0xFFFFB84D.toInt()
+        private val red = 0xFFFF5F68.toInt()
 
         fun update(r: Float?, s: Float?, t: Float?) {
             if (r != null) { rpm = r; hasRpm = true; history.addLast(r) }
             if (s != null) { speed = s; hasSpeed = true }
             if (t != null) { coolant = t; hasCoolant = true }
-            while (history.size > 48) history.removeFirst()
+            while (history.size > 90) history.removeFirst()
             invalidate()
         }
 
@@ -246,63 +252,131 @@ class MainActivity : Activity() {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
-            paint.color = 0xFF0D2940.toInt()
             paint.style = Paint.Style.FILL
-            canvas.drawRoundRect(RectF(0f, 0f, w, h), 18f, 18f, paint)
-            val gaugeY = h * 0.30f
-            val radius = minOf(w / 6.2f, h * 0.19f)
-            drawGauge(canvas, w * 0.19f, gaugeY, radius, "RPM", if (hasRpm) rpm / 1000f else 0f, 0f, 8f, if (hasRpm) "${rpm.toInt()}" else "—", "x1000")
-            drawGauge(canvas, w * 0.50f, gaugeY, radius, "VELOCIDAD", if (hasSpeed) speed else 0f, 0f, 240f, if (hasSpeed) "${speed.toInt()}" else "—", "km/h")
-            drawGauge(canvas, w * 0.81f, gaugeY, radius, "MOTOR", if (hasCoolant) coolant else 0f, 0f, 120f, if (hasCoolant) "${coolant.toInt()}" else "—", "°C")
-            val left = 22f
-            val top = h * 0.59f
-            val right = w - 22f
-            val bottom = h - 24f
+            paint.color = 0xFF0A2032.toInt()
+            canvas.drawRoundRect(RectF(0f, 0f, w, h), 22f, 22f, paint)
+            paint.color = 0xFF12334A.toInt()
+            canvas.drawRoundRect(RectF(1f, 1f, w - 1f, h * 0.53f), 22f, 22f, paint)
             paint.color = 0xFF8CBCE0.toInt()
+            paint.textSize = 10f
+            paint.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            paint.textAlign = Paint.Align.LEFT
+            canvas.drawText("LIVE DATA  /  MOTOR", 18f, 20f, paint)
+
+            val cy = h * 0.285f
+            val radius = minOf(w / 7.0f, h * 0.165f)
+            drawGauge(canvas, w * 0.19f, cy, radius, "RPM", if (hasRpm) rpm / 1000f else 0f, 0f, 8f,
+                if (hasRpm) rpm.toInt().toString() else "—", "rpm", cyan, 6.5f)
+            drawGauge(canvas, w * 0.50f, cy, radius, "VELOCIDAD", speed, 0f, 240f,
+                if (hasSpeed) speed.toInt().toString() else "—", "km/h", green, 200f)
+            drawGauge(canvas, w * 0.81f, cy, radius, "REFRIGERANTE", coolant, 0f, 120f,
+                if (hasCoolant) coolant.toInt().toString() else "—", "°C",
+                if (coolant >= 105f) red else if (coolant >= 95f) amber else cyan, 95f)
+
+            val left = 20f
+            val right = w - 20f
+            val top = h * 0.64f
+            val bottom = h - 28f
+            paint.style = Paint.Style.FILL
+            paint.color = 0xFFB7D7E8.toInt()
+            paint.textSize = 11f
+            paint.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            canvas.drawText("RÉGIMEN DEL MOTOR", left, top - 15f, paint)
+            paint.textAlign = Paint.Align.RIGHT
+            paint.color = muted
+            paint.textSize = 10f
+            canvas.drawText(if (hasRpm) rpm.toInt().toString() + " rpm" else "ESPERANDO DATOS", right, top - 15f, paint)
+            paint.textAlign = Paint.Align.LEFT
+
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.5f
-            canvas.drawLine(left, bottom, right, bottom, paint)
-            canvas.drawLine(left, top, left, bottom, paint)
-            paint.color = 0xFF5CC8FF.toInt()
-            paint.strokeWidth = 3.5f
+            paint.strokeWidth = 1f
+            paint.color = grid
+            for (i in 0..4) {
+                val y = top + (bottom - top) * i / 4f
+                canvas.drawLine(left, y, right, y, paint)
+                paint.style = Paint.Style.FILL
+                paint.textSize = 8f
+                paint.color = muted
+                canvas.drawText((8000 - i * 2000).toString(), left + 2f, y - 3f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.color = grid
+            }
+            for (i in 0..6) {
+                val x = left + (right - left) * i / 6f
+                canvas.drawLine(x, top, x, bottom, paint)
+            }
             val points = history.toList()
             if (points.size > 1) {
                 val path = android.graphics.Path()
-                val max = 8000f
+                val fill = android.graphics.Path()
                 points.forEachIndexed { i, value ->
                     val x = left + (right - left) * i / (points.size - 1).toFloat()
-                    val y = bottom - (value.coerceIn(0f, max) / max) * (bottom - top)
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    val y = bottom - (value.coerceIn(0f, 8000f) / 8000f) * (bottom - top)
+                    if (i == 0) { path.moveTo(x, y); fill.moveTo(x, bottom); fill.lineTo(x, y) }
+                    else { path.lineTo(x, y); fill.lineTo(x, y) }
                 }
+                fill.lineTo(right, bottom)
+                fill.close()
+                paint.style = Paint.Style.FILL
+                paint.color = 0x4436C5F0
+                canvas.drawPath(fill, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3.2f
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.color = cyan
                 canvas.drawPath(path, paint)
+                val lastY = bottom - (points.last().coerceIn(0f, 8000f) / 8000f) * (bottom - top)
+                paint.style = Paint.Style.FILL
+                paint.color = 0xFFFFFFFF.toInt()
+                canvas.drawCircle(right, lastY, 4.5f, paint)
+            } else {
+                paint.style = Paint.Style.FILL
+                paint.textAlign = Paint.Align.CENTER
+                paint.color = muted
+                paint.textSize = 11f
+                canvas.drawText("Inicia la monitorización para dibujar la gráfica", w / 2f, (top + bottom) / 2f, paint)
+                paint.textAlign = Paint.Align.LEFT
             }
-            paint.style = Paint.Style.FILL
-            paint.color = 0xFFFFFFFF.toInt()
-            paint.textSize = 12f
-            canvas.drawText("EVOLUCIÓN RPM", left, top - 8f, paint)
         }
 
-        private fun drawGauge(canvas: Canvas, cx: Float, cy: Float, r: Float, label: String, value: Float, min: Float, max: Float, number: String, unit: String) {
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 9f
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.color = 0xFF31536B.toInt()
+        private fun drawGauge(canvas: Canvas, cx: Float, cy: Float, r: Float, label: String,
+                              value: Float, min: Float, max: Float, number: String, unit: String,
+                              accent: Int, warningAt: Float) {
             val oval = RectF(cx-r, cy-r, cx+r, cy+r)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 8f
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.color = 0xFF29485D.toInt()
             canvas.drawArc(oval, 135f, 270f, false, paint)
-            paint.color = 0xFF21B8F2.toInt()
-            val sweep = ((value - min) / (max - min)).coerceIn(0f, 1f) * 270f
-            canvas.drawArc(oval, 135f, sweep, false, paint)
+            val fraction = ((value - min) / (max - min)).coerceIn(0f, 1f)
+            paint.color = accent
+            canvas.drawArc(oval, 135f, 270f * fraction, false, paint)
+            paint.strokeWidth = 1.4f
+            paint.strokeCap = Paint.Cap.BUTT
+            for (i in 0..20) {
+                val angle = Math.toRadians((135.0 + i * 13.5))
+                val inner = r - if (i % 5 == 0) 12f else 7f
+                val outer = r - 2f
+                val x1 = cx + kotlin.math.cos(angle).toFloat() * inner
+                val y1 = cy + kotlin.math.sin(angle).toFloat() * inner
+                val x2 = cx + kotlin.math.cos(angle).toFloat() * outer
+                val y2 = cy + kotlin.math.sin(angle).toFloat() * outer
+                paint.color = if (i % 5 == 0) 0xFFB5D3E2.toInt() else 0xFF52748A.toInt()
+                canvas.drawLine(x1, y1, x2, y2, paint)
+            }
             paint.style = Paint.Style.FILL
             paint.textAlign = Paint.Align.CENTER
-            paint.color = 0xFFB9D9EC.toInt()
-            paint.textSize = 10f
+            paint.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+            paint.textSize = 9f
+            paint.color = muted
             canvas.drawText(label, cx, cy-r-12f, paint)
+            paint.textSize = if (number.length > 5) 16f else 21f
             paint.color = 0xFFFFFFFF.toInt()
-            paint.textSize = 21f
             canvas.drawText(number, cx, cy+5f, paint)
-            paint.color = 0xFF8CBCE0.toInt()
-            paint.textSize = 10f
-            canvas.drawText(unit, cx, cy+22f, paint)
+            paint.textSize = 9f
+            paint.color = accent
+            canvas.drawText(unit, cx, cy+19f, paint)
+            paint.textAlign = Paint.Align.LEFT
         }
     }
 
