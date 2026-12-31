@@ -11,6 +11,10 @@ import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.widget.*
 import java.io.InputStream
 import java.io.OutputStream
@@ -27,6 +31,8 @@ class MainActivity : Activity() {
     private lateinit var devices: Spinner
     private lateinit var adapter: ArrayAdapter<String>
     private val paired = mutableListOf<BluetoothDevice>()
+    private lateinit var dashboard: DashboardView
+    @Volatile private var monitoring = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,6 +73,8 @@ class MainActivity : Activity() {
         layout.addView(title)
         layout.addView(subtitle)
         layout.addView(status)
+        dashboard = DashboardView()
+        layout.addView(dashboard, LinearLayout.LayoutParams(-1, 330))
         layout.addView(devices)
         layout.addView(actionButton("Abrir ajustes Bluetooth y vincular", blue) { openBluetoothSettings() })
         layout.addView(actionButton("Buscar ELM327 vinculado", blue) { loadPaired() })
@@ -76,6 +84,7 @@ class MainActivity : Activity() {
             runCommand("04") { "Orden de borrado enviada. Comprueba de nuevo los códigos y confirma que la causa esté reparada." }
         })
         layout.addView(actionButton("Datos en directo", blue) { readLiveData() })
+        layout.addView(actionButton("Iniciar / detener monitorización", 0xFF146B58.toInt()) { toggleMonitoring() })
         layout.addView(actionButton("Identificación del vehículo (VIN)", blue) {
             runCommand("0902") { raw -> "Respuesta de identificación VIN (si la ECU la admite):\\n$raw\\n\\nSi no aparece el VIN, puede que el vehículo o el adaptador no admitan esta consulta." }
         })
@@ -179,6 +188,123 @@ class MainActivity : Activity() {
         }
     }
 
+
+
+    private fun toggleMonitoring() {
+        if (monitoring) {
+            monitoring = false
+            status.text = "Estado: monitorización detenida"
+            return
+        }
+        if (socket?.isConnected != true) {
+            show("Primero conecta el adaptador ELM327.")
+            return
+        }
+        monitoring = true
+        status.text = "Estado: monitorizando datos…"
+        thread(name = "JabaDiagLive") {
+            while (monitoring && socket?.isConnected == true) {
+                try {
+                    val rpm = decodeLivePid("010C", command("010C"))?.substringBefore(" ")?.toFloatOrNull()
+                    val speed = decodeLivePid("010D", command("010D"))?.substringBefore(" ")?.toFloatOrNull()
+                    val coolant = decodeLivePid("0105", command("0105"))?.substringBefore(" ")?.toFloatOrNull()
+                    runOnUiThread {
+                        if (monitoring) {
+                            dashboard.update(rpm, speed, coolant)
+                            status.text = "Estado: monitorización activa"
+                            results.text = "MONITORIZACIÓN EN DIRECTO\nRPM: ${rpm?.toInt()?.toString() ?: "—"}\nVelocidad: ${speed?.toInt()?.toString() ?: "—"} km/h\nRefrigerante: ${coolant?.toInt()?.toString() ?: "—"} °C\n\nLa frecuencia y los parámetros dependen de la ECU y del adaptador."
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { if (monitoring) results.text = "Lectura interrumpida: ${e.message}" }
+                }
+                try { Thread.sleep(700) } catch (_: InterruptedException) {}
+            }
+            runOnUiThread { if (!monitoring) status.text = "Estado: conectado" }
+        }
+    }
+
+    private inner class DashboardView : View(this@MainActivity) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var rpm = 0f
+        private var speed = 0f
+        private var coolant = 0f
+        private var hasRpm = false
+        private var hasSpeed = false
+        private var hasCoolant = false
+        private val history = ArrayDeque<Float>()
+
+        fun update(r: Float?, s: Float?, t: Float?) {
+            if (r != null) { rpm = r; hasRpm = true; history.addLast(r) }
+            if (s != null) { speed = s; hasSpeed = true }
+            if (t != null) { coolant = t; hasCoolant = true }
+            while (history.size > 48) history.removeFirst()
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            paint.color = 0xFF0D2940.toInt()
+            paint.style = Paint.Style.FILL
+            canvas.drawRoundRect(RectF(0f, 0f, w, h), 18f, 18f, paint)
+            val gaugeY = h * 0.30f
+            val radius = minOf(w / 6.2f, h * 0.19f)
+            drawGauge(canvas, w * 0.19f, gaugeY, radius, "RPM", if (hasRpm) rpm / 1000f else 0f, 0f, 8f, if (hasRpm) "${rpm.toInt()}" else "—", "x1000")
+            drawGauge(canvas, w * 0.50f, gaugeY, radius, "VELOCIDAD", if (hasSpeed) speed else 0f, 0f, 240f, if (hasSpeed) "${speed.toInt()}" else "—", "km/h")
+            drawGauge(canvas, w * 0.81f, gaugeY, radius, "MOTOR", if (hasCoolant) coolant else 0f, 0f, 120f, if (hasCoolant) "${coolant.toInt()}" else "—", "°C")
+            val left = 22f
+            val top = h * 0.59f
+            val right = w - 22f
+            val bottom = h - 24f
+            paint.color = 0xFF8CBCE0.toInt()
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.5f
+            canvas.drawLine(left, bottom, right, bottom, paint)
+            canvas.drawLine(left, top, left, bottom, paint)
+            paint.color = 0xFF5CC8FF.toInt()
+            paint.strokeWidth = 3.5f
+            val points = history.toList()
+            if (points.size > 1) {
+                val path = android.graphics.Path()
+                val max = 8000f
+                points.forEachIndexed { i, value ->
+                    val x = left + (right - left) * i / (points.size - 1).toFloat()
+                    val y = bottom - (value.coerceIn(0f, max) / max) * (bottom - top)
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                canvas.drawPath(path, paint)
+            }
+            paint.style = Paint.Style.FILL
+            paint.color = 0xFFFFFFFF.toInt()
+            paint.textSize = 12f
+            canvas.drawText("EVOLUCIÓN RPM", left, top - 8f, paint)
+        }
+
+        private fun drawGauge(canvas: Canvas, cx: Float, cy: Float, r: Float, label: String, value: Float, min: Float, max: Float, number: String, unit: String) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 9f
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.color = 0xFF31536B.toInt()
+            val oval = RectF(cx-r, cy-r, cx+r, cy+r)
+            canvas.drawArc(oval, 135f, 270f, false, paint)
+            paint.color = 0xFF21B8F2.toInt()
+            val sweep = ((value - min) / (max - min)).coerceIn(0f, 1f) * 270f
+            canvas.drawArc(oval, 135f, sweep, false, paint)
+            paint.style = Paint.Style.FILL
+            paint.textAlign = Paint.Align.CENTER
+            paint.color = 0xFFB9D9EC.toInt()
+            paint.textSize = 10f
+            canvas.drawText(label, cx, cy-r-12f, paint)
+            paint.color = 0xFFFFFFFF.toInt()
+            paint.textSize = 21f
+            canvas.drawText(number, cx, cy+5f, paint)
+            paint.color = 0xFF8CBCE0.toInt()
+            paint.textSize = 10f
+            canvas.drawText(unit, cx, cy+22f, paint)
+        }
+    }
 
     private fun readLiveData() {
         if (socket?.isConnected != true) { show("Primero conecta el adaptador ELM327."); return }
